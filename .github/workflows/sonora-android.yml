@@ -1,0 +1,114 @@
+name: SONORA Android Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Build optimized release APK
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VARIANT: ${{ inputs.release && 'release' || 'debug' }}
+      APP_ID: ${{ inputs.release && 'com.uthpal.sonora.music' || 'com.uthpal.sonora.music.debug' }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup Java
+        run: |
+          set -euo pipefail
+          url=$(sed -n 's/^toolchainUrl\.LINUX\.X86_64=//p' gradle/gradle-daemon-jvm.properties | tr -d '\\')
+          curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/jdk.tar.gz"
+          echo "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0  $RUNNER_TEMP/jdk.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/jdk"
+          tar -xzf "$RUNNER_TEMP/jdk.tar.gz" -C "$RUNNER_TEMP/jdk" --strip-components=1
+          echo "JAVA_HOME=$RUNNER_TEMP/jdk" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/jdk/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Android SDK
+        run: bash scripts/deps.sh
+
+      - name: Build Android APK
+        run: |
+          export SONORA_TEST_VERSION=$((10000 + GITHUB_RUN_NUMBER))
+          echo "SONORA_TEST_VERSION=$SONORA_TEST_VERSION" >> "$GITHUB_ENV"
+          chmod +x gradlew
+          ./gradlew :androidApp:assemble"${VARIANT^}" --max-workers=2 --no-daemon --no-configuration-cache
+
+      - name: Sign and verify SONORA APK
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.SONORA_TEST_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$SIGNING_KEY" || { echo 'Missing SONORA_TEST_KEY_B64' >&2; exit 1; }
+          temp=$(mktemp -d "$RUNNER_TEMP/sonora.XXXXXXXX")
+          trap 'rm -rf "$temp"' EXIT
+          printf '%s' "$SIGNING_KEY" | base64 --decode > "$temp/key.pk8"
+          unset SIGNING_KEY
+          # Public X.509 certificate only. Keep the private key in Actions secrets.
+          cat > "$temp/cert.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIDzDCCAjSgAwIBAgIQAeRznuwVLzCBbEWpWIfKnzANBgkqhkiG9w0BAQsFADAh
+          MR8wHQYDVQQDDBZTT05PUkEgQW5kcm9pZCBUZXN0aW5nMCAXDTI2MTIyNjAwMDAw
+          MFoYDzIwNzYxMjI3MjM1OTU5WjAhMR8wHQYDVQQDDBZTT05PUkEgQW5kcm9pZCBU
+          ZXN0aW5nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAxAb+8YVSlEMb
+          9dbIvusEMbKVtmK+mItcQYlTMPPN9i1z5w64K/+pyC2Gk/w+PO3PExV6dEhq7RLx
+          BE9a1p56GS9aj3aJqLzAl1yB9m59VdgAffZ5Isxe8kvXsw2b5bCbQec5CfgIfIwV
+          gD1mhWlMKhiWpp4FE7beTNY4sOSsybFRig8X8RAQIxJN6UP23dTCOQdFNzXV4UUC
+          cVdvg7Dyb2X2B0jdd3kMNyvm7pW9NJRJ/QFhxkQZh2X0e0fZtauR2DhxMnGM0fIa
+          MPmXGTQA6BC5FKwCopY7rPBaY24aRu8cZ2EBo1LWwi01CzMc6WtdkvRqj56iFOWN
+          lP2O/m6WekaowYfIcK1x9gKQWic7XXqqy0qf/nT41R110rv37x6OYAgp03VDs2IU
+          Sf5K3Klp5+knldn+56UWzEfBtq0HOgjoBIR6KT0uDIGc0u/2WfkjetHTHsCljNlR
+          DpprSRF3G9PpxnvgfRgVOvHdlHY24vSOrVINj3kB9vew1EMlxANnAgMBAAEwDQYJ
+          KoZIhvcNAQELBQADggGBAEvNvqsvSOPwPdkYcmSboFPq2bz7hUqUWd4UUbnqHRVC
+          UNGWFMj9DiIDUg5TN78l+347SnApM3sFsjuxHSSXzLUmOBNzRQbqtx37uHqjTXug
+          tvi+2KC7ySA1ae5pggS3tIVy+SHnr3f/634z59ETJZNU2j3AgGTq2lfNfue4OX1l
+          bgj+d5tYKkb7HxB8noNi1i7DRYjZCNHbz3rzsytR8TtaWgsfkcIHnMqrX3+NVwFz
+          wv8NlPPVYEnoQBeuKdZpUFabwG3yDchl3paphblex84Bv3/6wEql+2KJaUrSXJyi
+          FCfCRPkUrNrhCUkq+8SKbB7eZD19fm+M2ems6g4ODA0bl5Ldo5HH7CsjTw1bl6Bt
+          goAmFSgVMGWq5DWrG8ORc4p0EMJNEwsKRf0LqVzVsPWtYarFrCNxlePozoWZiNrF
+          oGRWpQyQBvGMWB0RmfmKO5mil07eKS9luhVxDeP9VhJSd/o1EK59IfJ6RTaql+Y9
+          51NIo2Z3js3WU3b5PBYNHw==
+          -----END CERTIFICATE-----
+          CERT
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          test -x "$signer"
+          apks=(androidApp/build/outputs/apk/"$VARIANT"/*.apk)
+          test "${#apks[@]}" = 1
+          "$signer" sign --key "$temp/key.pk8" --cert "$temp/cert.pem" --v4-signing-enabled false --out SONORA-signed.apk "${apks[0]}"
+          rm -f "$temp/key.pk8"
+          "$signer" verify --verbose --print-certs SONORA-signed.apk | tee "$temp/signature.txt"
+          grep -Fx 'Number of signers: 1' "$temp/signature.txt"
+          grep -F 'certificate SHA-256 digest: f3763dff80dce041eeff1b1c37c7a6e91bb0e44d673adb16c47c87f71ce45b22' "$temp/signature.txt"
+          "$(dirname "$signer")/aapt2" dump badging SONORA-signed.apk > "$temp/badging.txt"
+          head -1 "$temp/badging.txt"
+          grep -F "package: name='$APP_ID' versionCode='$SONORA_TEST_VERSION'" "$temp/badging.txt"
+
+          if [[ "$VARIANT" == release ]]; then
+            if grep -q '^application-debuggable' "$temp/badging.txt"; then exit 1; fi
+            mv SONORA-signed.apk SONORA-release.apk
+          else
+            mv SONORA-signed.apk SONORA-testing.apk
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: SONORA-Android
+          path: SONORA-*.apk
+          if-no-files-found: error
