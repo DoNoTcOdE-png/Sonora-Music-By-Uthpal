@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/ic_launcher-playstore.png" width="108" alt="SONORA app icon">
+<img src="assets/ic_launcher.svg" width="108" alt="SONORA app icon">
 
 # SONORA
 
